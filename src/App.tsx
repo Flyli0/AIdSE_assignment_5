@@ -1,6 +1,6 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { CheckCircle2, Circle, Clock, Plus, Pencil, X, AlertCircle } from 'lucide-react';
-import type { Task } from './types';
+import type { Task, TaskPriority } from './types';
 import {
   addTask,
   deleteTask as deleteTaskOperation,
@@ -12,13 +12,37 @@ import {
 
 const STORAGE_KEY = 'task-tracker:tasks';
 
-function loadTasks(): Task[] {
+const priorityOptions: { value: TaskPriority; label: string; color: string }[] = [
+  { value: 'urgent-important', label: 'Urgent and important', color: 'bg-red-100 text-red-700' },
+  { value: 'urgent-not-important', label: 'Urgent and not important', color: 'bg-orange-100 text-orange-700' },
+  { value: 'not-urgent-important', label: 'Not urgent and important', color: 'bg-yellow-100 text-yellow-800' },
+  { value: 'not-urgent-not-important', label: 'Not urgent and not important', color: 'bg-emerald-100 text-emerald-700' },
+];
+
+function loadTasks(): { tasks: Task[]; error: string | null; canPersist: boolean } {
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    return sanitizeTasks(JSON.parse(raw));
+    raw = localStorage.getItem(STORAGE_KEY);
   } catch {
-    return [];
+    return {
+      tasks: [],
+      error: 'Saved tasks could not be accessed. Changes will not be saved.',
+      canPersist: false,
+    };
+  }
+
+  if (raw === null) {
+    return { tasks: [], error: null, canPersist: true };
+  }
+
+  try {
+    return { tasks: sanitizeTasks(JSON.parse(raw)), error: null, canPersist: true };
+  } catch {
+    return {
+      tasks: [],
+      error: 'Saved tasks could not be read and were left unchanged. Changes will not be saved.',
+      canPersist: false,
+    };
   }
 }
 
@@ -72,12 +96,22 @@ const deadlineStatus = (iso: string): 'overdue' | 'soon' | 'ok' => {
 };
 
 export default function App() {
-  const [tasks, setTasks] = useState<Task[]>(loadTasks);
+  const [initialStorageState] = useState(loadTasks);
+  const [tasks, setTasks] = useState<Task[]>(initialStorageState.tasks);
+  const [storageError, setStorageError] = useState(initialStorageState.error);
+  const canPersist = useRef(initialStorageState.canPersist);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+    if (!canPersist.current) return;
+
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+    } catch {
+      canPersist.current = false;
+      setStorageError('Tasks could not be saved. Changes will not persist after this session.');
+    }
   }, [tasks]);
 
   const activeTasks = useMemo(
@@ -89,10 +123,14 @@ export default function App() {
     [tasks],
   );
 
-  const handleSave = (data: { title: string; description?: string; deadline: string }) => {
+  const handleSave = (data: { title: string; description?: string; deadline: string; priority: TaskPriority }) => {
     if (editingTask) {
       setTasks((prev) =>
-        prev.map((t) => (t.id === editingTask.id ? { ...t, ...data } : t)),
+        prev.map((t) =>
+          t.id === editingTask.id
+            ? { ...t, ...data, priority: t.finished ? t.priority : data.priority }
+            : t,
+        ),
       );
     } else {
       const newTask: Task = {
@@ -154,6 +192,13 @@ export default function App() {
             <span className="hidden sm:inline">New Task</span>
           </button>
         </header>
+
+        {storageError && (
+          <p role="alert" className="mb-6 flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">
+            <AlertCircle size={16} />
+            {storageError}
+          </p>
+        )}
 
         <section className="mb-10">
           <div className="mb-4 flex items-center justify-between">
@@ -274,6 +319,14 @@ function TaskCard({ task, onFinish, onEdit, onDelete }: TaskCardProps) {
             </p>
           )}
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            {priorityOptions.map((option) => option.value === task.priority && (
+              <span
+                key={option.value}
+                className={`inline-flex items-center rounded-md px-2 py-1 text-xs font-medium ${option.color}`}
+              >
+                {option.label}
+              </span>
+            ))}
             <span className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${deadlineColor}`}>
               <Clock size={12} />
               {formatDeadline(task.deadline)}
@@ -315,12 +368,15 @@ function TaskCard({ task, onFinish, onEdit, onDelete }: TaskCardProps) {
 interface TaskModalProps {
   task: Task | null;
   onClose: () => void;
-  onSave: (data: { title: string; description?: string; deadline: string }) => void;
+  onSave: (data: { title: string; description?: string; deadline: string; priority: TaskPriority }) => void;
 }
 
 function TaskModal({ task, onClose, onSave }: TaskModalProps) {
   const [title, setTitle] = useState(task?.title ?? '');
   const [description, setDescription] = useState(task?.description ?? '');
+  const [priority, setPriority] = useState<TaskPriority>(
+    task?.priority ?? 'not-urgent-not-important',
+  );
   const [deadline, setDeadline] = useState(
     task ? toDatetimeLocal(task.deadline) : nowDatetimeLocal(),
   );
@@ -342,6 +398,7 @@ function TaskModal({ task, onClose, onSave }: TaskModalProps) {
       title: trimmed,
       description: description.trim() || undefined,
       deadline: deadlineValidation.deadlineDate.toISOString(),
+      priority,
     });
   };
 
@@ -395,6 +452,26 @@ function TaskModal({ task, onClose, onSave }: TaskModalProps) {
               min={nowDatetimeLocal()}
               className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
             />
+          </div>
+
+          <div>
+            <label htmlFor="task-priority" className="mb-1.5 block text-sm font-medium text-slate-700">
+              Priority
+            </label>
+            <select
+              id="task-priority"
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as TaskPriority)}
+              disabled={task?.finished}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+            >
+              {priorityOptions.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+            {task?.finished && (
+              <p className="mt-1 text-xs text-slate-500">Priority cannot be changed for finished tasks.</p>
+            )}
           </div>
 
           {error && (
